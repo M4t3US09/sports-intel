@@ -1,0 +1,15 @@
+# Optional production-style services. Point DATABASE_URL / REDIS_URL in backend/.env at them.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: sports
+      POSTGRES_PASSWORD: sports
+      POSTGRES_DB: sports
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]
+volumes:
+  pgdata:

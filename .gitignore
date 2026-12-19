@@ -1,0 +1,28 @@
+# secrets: never commit
+.env
+.env.*
+!.env.example
+backend/.env
+frontend/.env.local
+
+# local data, models and caches (rebuilt by the scheduled GitHub job)
+backend/data/
+export-state/
+frontend/public/data/
+*.db
+*.db-shm
+*.db-wal
+*.pkl
+
+# build output / dependencies
+node_modules/
+frontend/.next/
+frontend/out/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# local PC launcher output
+tunnel.log
+site-link.txt
+.claude/settings.local.json

@@ -1,0 +1,6 @@
+- Do not add betting picks, stakes or wagering instructions; this project is statistical research only.
+- Read the relevant guide in `node_modules/next/dist/docs/` before writing frontend code.
+- Removing the generated `nextjs-agent-rules` block from `frontend/AGENTS.md` only re-creates the change; commit it with your work.
+- Run tests with `cd backend; python -m pytest -q tests`.
+- Keep provider keys only in `backend/.env`; the frontend contains no keys.
+- Show missing data as missing; never fill it with invented values.

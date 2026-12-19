@@ -1,0 +1,132 @@
+# Runs the whole platform without your computer:
+#   ESPN data -> database -> models -> predictions -> encrypted static data -> website on GitHub Pages.
+# The database, trained models and pre-computed pages are kept between runs in the Actions cache.
+# Needs one repository secret: ACCESS_CODE (the 6-digit code that unlocks the site).
+name: Update data and publish site
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # about every hour (GitHub may start scheduled runs a few minutes late)
+  workflow_dispatch:        # "Run workflow" button on the Actions tab
+  push:
+    branches: [main]
+
+permissions:
+  contents: write   # only for the keep-alive commit below
+  pages: write
+  id-token: write
+
+concurrency:
+  group: update-and-publish
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      SCHEDULER_ENABLED: "false"
+      RAW_CACHE_DIR: /tmp/raw-cache
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the ACCESS_CODE secret
+        env:
+          ACCESS_CODE: ${{ secrets.ACCESS_CODE }}
+        run: |
+          if ! [[ "$ACCESS_CODE" =~ ^[0-9]{6}$ ]]; then
+            echo "::error::Add a repository secret named ACCESS_CODE containing your 6-digit code (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r backend/requirements.txt
+
+      - name: Restore database, models and exported pages
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            backend/data/sportsintel.db
+            backend/data/models
+            backend/data/.bootstrapped
+            export-state
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: First run only - build the database from ESPN (takes a while)
+        if: hashFiles('backend/data/.bootstrapped') == ''
+        working-directory: backend
+        run: |
+          python -m app.ingestion.jobs sync --comp nba --start 2025-10-01
+          python -m app.ingestion.jobs sync
+          python -m app.ingestion.jobs train
+          python -m app.ingestion.jobs backtest
+          touch data/.bootstrapped
+
+      - name: Refresh results, injuries, odds and predictions
+        working-directory: backend
+        run: python -m app.ingestion.jobs cycle
+
+      - name: Export encrypted data for the site
+        working-directory: backend
+        env:
+          ACCESS_CODE: ${{ secrets.ACCESS_CODE }}
+        run: python -m app.static_export --state ../export-state --out ../frontend/public/data
+
+      - name: Save database, models and exported pages
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            backend/data/sportsintel.db
+            backend/data/models
+            backend/data/.bootstrapped
+            export-state
+          key: state-${{ github.run_id }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build the static site
+        working-directory: frontend
+        run: |
+          repo="${GITHUB_REPOSITORY#*/}"
+          if [[ "$repo" == *.github.io ]]; then export NEXT_PUBLIC_BASE_PATH=""; else export NEXT_PUBLIC_BASE_PATH="/$repo"; fi
+          # server-only parts of the PC version are not used by the static build
+          rm -f src/proxy.ts
+          rm -rf src/app/gate/verify "src/app/players/[id]" "src/app/matches/[id]" "src/app/teams/[id]"
+          npm ci
+          NEXT_PUBLIC_STATIC=1 npm run build
+          node scripts/flatten-segments.mjs out
+          touch out/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/out
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+      - name: Keep the schedule alive
+        # GitHub pauses scheduled workflows in public repositories after 60 days without commits.
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt $(( 45 * 86400 )) ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            date -u +%FT%TZ > .github/keepalive
+            git add .github/keepalive
+            git commit -m "Keep scheduled updates active [skip ci]"
+            git push
+          fi
